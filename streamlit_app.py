@@ -158,7 +158,7 @@ def render_lead_card(item, show_actions: bool = True) -> None:
             st.markdown(f"#### {lead.id} · {lead.name}")
             st.caption(f"{lead.company} · Last contact: {lead.last_contact or 'Not set'} · Next follow-up: {lead.next_follow_up or 'Not set'}")
         with top_right:
-            solved_badge = '<span class="pill pill-ok">Approved / Solved</span>' if solved else ""
+            solved_badge = '<span class="pill pill-ok">Approved</span>' if solved else ""
             st.markdown(
                 f'<div style="text-align:right;">'
                 f'{solved_badge}'
@@ -350,7 +350,7 @@ if raw_leads is not None:
 
 checked_results = leads_payload.checked_results if leads_payload is not None else []
 solved_results = [item for item in checked_results if is_solved_lead(item)]
-solved_label = f"Solved / Approved ({len(solved_results)})" if checked_results else "Solved / Approved"
+solved_label = f"Approved ({len(solved_results)})" if checked_results else "Approved"
 
 tab_overview, tab_solved, tab_calendar, tab_add, tab_logs = st.tabs(
     ["Overview", solved_label, "Follow-up Calendar", "Add Lead", "Activity Log"]
@@ -410,7 +410,7 @@ with tab_overview:
                 filtered = [r for r in filtered if r.is_duplicate]
 
             if not filtered:
-                st.info("No leads need action right now. Check the Solved / Approved tab for completed leads.")
+                st.info("No leads need action right now. Check the Approved tab for completed leads.")
             for item in filtered:
                 render_lead_card(item, show_actions=True)
         elif not pending_leads:
