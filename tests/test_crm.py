@@ -266,3 +266,30 @@ def test_incremental_crm_checks_only_processes_remaining_leads(
     assert after.status_code == 200
     assert after.json()["pending_leads"] == []
     assert len(after.json()["checked_results"]) == 6
+
+
+def test_solved_state_persists_on_approval_and_duplicate_review(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CRM_TODAY_DATE", "2026-12-04")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+
+    with patch("ai_assistant.requests.post", return_value=_mock_gemini_ok_response()):
+        client.post("/run-checks")
+
+    approve_resp = client.post(
+        "/leads/L-102/approve-followup",
+        json={"next_follow_up": "2026-12-06", "overwrite_approved": False},
+    )
+    assert approve_resp.status_code == 200
+
+    ack_resp = client.post("/leads/L-104/acknowledge-duplicate")
+    assert ack_resp.status_code == 200
+
+    leads_resp = client.get("/leads")
+    assert leads_resp.status_code == 200
+    by_id = {item["lead"]["id"]: item for item in leads_resp.json()["checked_results"]}
+    assert by_id["L-102"]["follow_up_status"] == "scheduled"
+    assert by_id["L-102"]["follow_up_approved"] is True
+    assert by_id["L-104"]["duplicate_reviewed"] is True
+    assert by_id["L-104"]["follow_up_status"] == "scheduled"

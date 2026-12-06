@@ -94,6 +94,8 @@ class LeadCheckResult(BaseModel):
     suggested_next_step: Optional[str] = None
     suggested_follow_up_date: Optional[date] = None
     requires_overwrite_approval: bool = False
+    follow_up_approved: bool = False
+    duplicate_reviewed: bool = False
     ai_analysis: AIAnalysisResult
 
 

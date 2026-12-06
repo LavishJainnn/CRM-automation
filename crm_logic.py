@@ -235,6 +235,7 @@ def refresh_saved_check_after_followup(
             "suggested_next_step": follow_up_info["suggested_next_step"],
             "suggested_follow_up_date": follow_up_info["suggested_follow_up_date"],
             "requires_overwrite_approval": bool(follow_up_info["requires_overwrite_approval"]),
+            "follow_up_approved": True,
         }
     )
 

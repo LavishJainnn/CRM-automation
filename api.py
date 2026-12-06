@@ -172,6 +172,10 @@ async def acknowledge_duplicate(request: Request, lead_id: str) -> AcknowledgeDu
         details=f"User reviewed duplicate flag for {lead_id} ({existing.name}) and kept records intact.",
         database_url=db_url,
     )
+    checked_map = await database.get_checked_results(database_url=db_url)
+    if lead_id in checked_map:
+        reviewed_check = checked_map[lead_id].model_copy(update={"duplicate_reviewed": True})
+        await database.save_checked_results([reviewed_check], database_url=db_url)
     return AcknowledgeDuplicateResponse(
         message=f"Duplicate warning acknowledged for {lead_id}; no records were deleted.",
         lead_id=lead_id,
