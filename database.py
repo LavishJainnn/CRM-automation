@@ -1,9 +1,9 @@
 import os
 from datetime import date
-from typing import List, Optional
+from typing import Dict, List, Optional
 import asyncpg
 from dotenv import load_dotenv
-from schemas import ActivityLogEntry, LeadCreateRequest, LeadRecord, LeadSource
+from schemas import ActivityLogEntry, LeadCheckResult, LeadCreateRequest, LeadRecord, LeadSource
 
 load_dotenv()
 
@@ -145,6 +145,15 @@ async def init_db(database_url: Optional[str] = None) -> None:
                 action TEXT NOT NULL,
                 details TEXT NOT NULL,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+            """
+        )
+        await conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS lead_checks (
+                lead_id TEXT PRIMARY KEY REFERENCES leads(id) ON DELETE CASCADE,
+                result_json TEXT NOT NULL,
+                checked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
             """
         )
@@ -323,11 +332,54 @@ async def get_activity_logs(
         await conn.close()
 
 
+async def get_checked_results(database_url: Optional[str] = None) -> Dict[str, LeadCheckResult]:
+    conn = await get_connection(database_url)
+    try:
+        rows = await conn.fetch(
+            """
+            SELECT lead_id, result_json
+            FROM lead_checks
+            ORDER BY lead_id ASC
+            """
+        )
+        return {
+            row["lead_id"]: LeadCheckResult.model_validate_json(row["result_json"])
+            for row in rows
+        }
+    finally:
+        await conn.close()
+
+
+async def save_checked_results(
+    results: List[LeadCheckResult],
+    database_url: Optional[str] = None,
+) -> None:
+    if not results:
+        return
+    conn = await get_connection(database_url)
+    try:
+        async with conn.transaction():
+            for item in results:
+                await conn.execute(
+                    """
+                    INSERT INTO lead_checks (lead_id, result_json, checked_at)
+                    VALUES ($1, $2, NOW())
+                    ON CONFLICT (lead_id) DO UPDATE
+                    SET result_json = EXCLUDED.result_json,
+                        checked_at = NOW()
+                    """,
+                    item.lead.id,
+                    item.model_dump_json(),
+                )
+    finally:
+        await conn.close()
+
+
 async def reset_sample_data(database_url: Optional[str] = None) -> int:
     conn = await get_connection(database_url)
     try:
         async with conn.transaction():
-            await conn.execute("TRUNCATE TABLE leads, activity_log RESTART IDENTITY")
+            await conn.execute("TRUNCATE TABLE lead_checks, leads, activity_log RESTART IDENTITY")
             await _insert_sample_leads(conn)
             await conn.execute(
                 "INSERT INTO activity_log (action, details) VALUES ($1, $2)",

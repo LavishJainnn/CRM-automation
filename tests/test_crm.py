@@ -210,3 +210,59 @@ def test_source_endpoints_validation_and_persistence(
     by_id = {item["lead"]["id"]: item for item in checks.json()["results"]}
     assert by_id["L-108"]["is_duplicate"] is True
     assert "L-104" in by_id["L-108"]["duplicate_with"]
+
+
+def test_incremental_crm_checks_only_processes_remaining_leads(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+
+    before = client.get("/leads")
+    assert before.status_code == 200
+    assert len(before.json()["pending_leads"]) == 5
+    assert len(before.json()["checked_results"]) == 0
+
+    with patch("ai_assistant.requests.post", return_value=_mock_gemini_ok_response()) as mock_post:
+        first_run = client.post("/run-checks")
+    assert first_run.status_code == 200
+    assert mock_post.call_count == 5
+    assert first_run.json()["summary"]["newly_checked_count"] == 5
+    assert first_run.json()["summary"]["skipped_checked_count"] == 0
+
+    add_resp = client.post(
+        "/leads/website",
+        json={
+            "name": "Neha Kapoor",
+            "company": "Horizon Labs",
+            "status": "New",
+            "note": "Needs pricing for 10 episodes next week.",
+            "email": "neha@horizonlabs.in",
+        },
+    )
+    assert add_resp.status_code == 201
+    assert add_resp.json()["id"] == "L-106"
+
+    mid = client.get("/leads")
+    assert mid.status_code == 200
+    assert [lead["id"] for lead in mid.json()["pending_leads"]] == ["L-106"]
+    assert len(mid.json()["checked_results"]) == 5
+
+    with patch("ai_assistant.requests.post", return_value=_mock_gemini_ok_response()) as mock_post_second:
+        second_run = client.post("/run-checks")
+    assert second_run.status_code == 200
+    assert mock_post_second.call_count == 1
+    assert second_run.json()["summary"]["newly_checked_count"] == 1
+    assert second_run.json()["summary"]["skipped_checked_count"] == 5
+    assert second_run.json()["summary"]["total_leads"] == 6
+
+    with patch("ai_assistant.requests.post", return_value=_mock_gemini_ok_response()) as mock_post_third:
+        third_run = client.post("/run-checks")
+    assert third_run.status_code == 200
+    assert mock_post_third.call_count == 0
+    assert third_run.json()["summary"]["newly_checked_count"] == 0
+    assert third_run.json()["summary"]["skipped_checked_count"] == 6
+
+    after = client.get("/leads")
+    assert after.status_code == 200
+    assert after.json()["pending_leads"] == []
+    assert len(after.json()["checked_results"]) == 6

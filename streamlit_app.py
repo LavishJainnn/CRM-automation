@@ -122,7 +122,8 @@ def render_lead_card(item) -> None:
                 if st.button("Keep Both", key=f"dup_{lead.id}", width="stretch"):
                     ack = api_request("POST", f"/leads/{lead.id}/acknowledge-duplicate")
                     if ack is not None:
-                        st.toast(ack["message"])
+                        st.session_state["status_notice"] = ack["message"]
+                        st.rerun()
 
         if item.follow_up_status == "overdue":
             st.error(f"**Overdue Follow-up:** {item.suggested_next_step}")
@@ -154,11 +155,8 @@ def render_lead_card(item) -> None:
                 req = ApproveFollowUpRequest(next_follow_up=chosen_date, overwrite_approved=overwrite_ok)
                 approved = api_request("POST", f"/leads/{lead.id}/approve-followup", req.model_dump(mode="json"))
                 if approved is not None:
-                    refreshed = api_request("POST", "/run-checks")
-                    if refreshed is not None:
-                        st.session_state["check_results"] = CRMChecksResponse.model_validate(refreshed)
-                        st.toast(approved["message"])
-                        st.rerun()
+                    st.session_state["status_notice"] = approved["message"]
+                    st.rerun()
 
         if item.ai_analysis.status == "ok":
             st.markdown(
@@ -173,75 +171,105 @@ def render_lead_card(item) -> None:
             st.caption(f"AI Assistant unavailable: {item.ai_analysis.error_message}")
 
 
-head_left, head_right = st.columns([3, 1.8])
+head_left, head_right = st.columns([2.6, 2.4])
 with head_left:
     st.markdown('<h1 class="crm-header">CRM Assistant</h1>', unsafe_allow_html=True)
     st.markdown(f'<div class="crm-subtitle">Today: {html.escape(TODAY_LABEL)} · Smart lead triage &amp; follow-up review</div>', unsafe_allow_html=True)
 with head_right:
     st.write("")
-    btn_run, btn_reset = st.columns([1.4, 1])
+    btn_run, btn_refresh, btn_reset = st.columns([1.4, 1, 0.9])
     with btn_run:
         if st.button("Run CRM checks", type="primary", width="stretch"):
-            with st.spinner("Running checks..."):
-                data = api_request("POST", "/run-checks")
-                if data is not None:
-                    st.session_state["check_results"] = CRMChecksResponse.model_validate(data)
+            data = api_request("POST", "/run-checks")
+            if data is not None:
+                parsed = CRMChecksResponse.model_validate(data)
+                st.session_state["status_notice"] = (
+                    f"Checked {parsed.summary.newly_checked_count} remaining lead(s) "
+                    f"(skipped {parsed.summary.skipped_checked_count} already-checked)."
+                )
+                st.rerun()
+    with btn_refresh:
+        if st.button("Refresh", width="stretch"):
+            st.session_state["status_notice"] = "Refreshed leads from database."
+            st.rerun()
     with btn_reset:
         if st.button("Reset", width="stretch"):
             reset_data = api_request("POST", "/reset")
             if reset_data is not None:
-                st.session_state.pop("check_results", None)
-                st.toast(reset_data["message"])
+                st.session_state["status_notice"] = reset_data["message"]
                 st.rerun()
+
+status_notice = st.session_state.pop("status_notice", None)
+if status_notice:
+    st.info(status_notice)
 
 tab_overview, tab_add, tab_logs = st.tabs(["Overview", "Add Lead", "Activity Log"])
 
-check_results: CRMChecksResponse | None = st.session_state.get("check_results")
 leads_payload: LeadsListResponse | None = None
-if check_results is None:
-    raw_leads = api_request("GET", "/leads")
-    if raw_leads is not None:
-        leads_payload = LeadsListResponse.model_validate(raw_leads)
+raw_leads = api_request("GET", "/leads")
+if raw_leads is not None:
+    leads_payload = LeadsListResponse.model_validate(raw_leads)
 
 with tab_overview:
-    if check_results is not None:
-        summary = check_results.summary
-        if not summary.ai_available and summary.ai_error:
-            st.warning(f"AI Assistant Notice: {summary.ai_error}")
+    if leads_payload is not None:
+        pending_leads = leads_payload.pending_leads
+        checked_results = leads_payload.checked_results
+        summary = leads_payload.summary
 
-        c1, c2, c3, c4, c5 = st.columns(5)
-        c1.metric("Total Leads", summary.total_leads)
-        c2.metric("High Priority", summary.high_priority_count)
-        c3.metric("Overdue", summary.overdue_count)
-        c4.metric("Missing Date", summary.missing_follow_up_count)
-        c5.metric("Duplicates", summary.duplicate_lead_count)
+        if pending_leads:
+            st.subheader(f"Pending CRM Checks ({len(pending_leads)})")
+            st.caption("These leads have not been processed yet. Click Run CRM checks to analyze only these remaining leads.")
+            st.dataframe(
+                [
+                    {
+                        "ID": lead.id,
+                        "Name": lead.name,
+                        "Company": lead.company,
+                        "Source": lead.source,
+                        "Status": lead.status,
+                        "Last Contact": str(lead.last_contact) if lead.last_contact else "Not set",
+                        "Next Follow-up": str(lead.next_follow_up) if lead.next_follow_up else "Not set",
+                        "Note": lead.note,
+                    }
+                    for lead in pending_leads
+                ],
+                width="stretch",
+                hide_index=True,
+            )
 
-        view_filter = st.segmented_control(
-            "Filter leads",
-            ["All", "Needs Attention", "High Priority", "Duplicates"],
-            default="All",
-            label_visibility="collapsed",
-        )
+        if checked_results and summary is not None:
+            st.subheader(f"Processed CRM Checks ({len(checked_results)})")
+            if not summary.ai_available and summary.ai_error:
+                st.warning(f"AI Assistant Notice: {summary.ai_error}")
 
-        filtered = check_results.results
-        if view_filter == "Needs Attention":
-            filtered = [r for r in filtered if r.follow_up_status in ("overdue", "missing") or r.is_duplicate]
-        elif view_filter == "High Priority":
-            filtered = [r for r in filtered if r.priority == "High"]
-        elif view_filter == "Duplicates":
-            filtered = [r for r in filtered if r.is_duplicate]
+            c1, c2, c3, c4, c5 = st.columns(5)
+            c1.metric("Checked Leads", summary.total_leads)
+            c2.metric("High Priority", summary.high_priority_count)
+            c3.metric("Overdue", summary.overdue_count)
+            c4.metric("Missing Date", summary.missing_follow_up_count)
+            c5.metric("Duplicates", summary.duplicate_lead_count)
 
-        if not filtered:
-            st.info("No leads match this filter.")
-        for item in filtered:
-            render_lead_card(item)
-    elif leads_payload is not None:
-        st.info("Click **Run CRM checks** above to score lead priority, flag duplicates, review follow-ups, and run AI note summaries.")
-        st.dataframe(
-            [lead.model_dump(mode="json") for lead in leads_payload.leads],
-            width="stretch",
-            hide_index=True,
-        )
+            view_filter = st.segmented_control(
+                "Filter leads",
+                ["All", "Needs Attention", "High Priority", "Duplicates"],
+                default="All",
+                label_visibility="collapsed",
+            )
+
+            filtered = checked_results
+            if view_filter == "Needs Attention":
+                filtered = [r for r in filtered if r.follow_up_status in ("overdue", "missing") or r.is_duplicate]
+            elif view_filter == "High Priority":
+                filtered = [r for r in filtered if r.priority == "High"]
+            elif view_filter == "Duplicates":
+                filtered = [r for r in filtered if r.is_duplicate]
+
+            if not filtered:
+                st.info("No checked leads match this filter.")
+            for item in filtered:
+                render_lead_card(item)
+        elif not pending_leads:
+            st.info("No leads in database yet.")
 
 with tab_add:
     with st.form("add_lead_form", clear_on_submit=True):
@@ -278,11 +306,14 @@ with tab_add:
             else:
                 created = api_request("POST", f"/leads/{source}", payload.model_dump(mode="json"))
                 if created is not None:
-                    st.session_state.pop("check_results", None)
-                    st.success(f"Added {created['id']} ({created['name']}) via /leads/{source}. Run CRM checks in Overview.")
+                    st.session_state["status_notice"] = (
+                        f"Added {created['id']} ({created['name']}) via /leads/{source}. "
+                        "It now appears in Pending CRM Checks under Overview."
+                    )
+                    st.rerun()
 
 with tab_logs:
-    logs = check_results.activity_log if check_results is not None else (leads_payload.activity_log if leads_payload is not None else [])
+    logs = leads_payload.activity_log if leads_payload is not None else []
     if not logs:
         st.info("No activity recorded yet.")
     else:

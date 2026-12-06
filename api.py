@@ -2,7 +2,7 @@ from contextlib import asynccontextmanager
 import os
 from fastapi import FastAPI, HTTPException, Request
 import database
-from crm_logic import get_today_date, run_all_checks
+from crm_logic import build_summary, get_today_date, refresh_saved_check_after_followup, run_all_checks
 from schemas import (
     AcknowledgeDuplicateResponse,
     ApproveFollowUpRequest,
@@ -40,7 +40,17 @@ async def list_leads(request: Request) -> LeadsListResponse:
     db_url = _get_db_url(request)
     leads = await database.get_all_leads(database_url=db_url)
     logs = await database.get_activity_logs(database_url=db_url)
-    return LeadsListResponse(leads=leads, activity_log=logs)
+    checked_map = await database.get_checked_results(database_url=db_url)
+    pending_leads = [lead for lead in leads if lead.id not in checked_map]
+    checked_results = [checked_map[lead.id] for lead in leads if lead.id in checked_map]
+    summary = build_summary(checked_results, today=get_today_date()) if checked_results else None
+    return LeadsListResponse(
+        leads=leads,
+        pending_leads=pending_leads,
+        checked_results=checked_results,
+        summary=summary,
+        activity_log=logs,
+    )
 
 
 async def _ingest_lead(
@@ -78,10 +88,17 @@ async def run_crm_checks(request: Request) -> CRMChecksResponse:
     db_url = _get_db_url(request)
     leads = await database.get_all_leads(database_url=db_url)
     existing_logs = await database.get_activity_logs(database_url=db_url)
-    check_response = run_all_checks(leads=leads, activity_log=existing_logs)
+    existing_checks = await database.get_checked_results(database_url=db_url)
+    check_response = run_all_checks(
+        leads=leads,
+        activity_log=existing_logs,
+        existing_checks=existing_checks,
+    )
+    await database.save_checked_results(check_response.results, database_url=db_url)
 
     log_details = (
-        f"Checked {check_response.summary.total_leads} leads: "
+        f"Checked {check_response.summary.newly_checked_count} remaining lead(s) "
+        f"(skipped {check_response.summary.skipped_checked_count} already-checked): "
         f"{check_response.summary.high_priority_count} High priority, "
         f"{check_response.summary.overdue_count} overdue, "
         f"{check_response.summary.missing_follow_up_count} missing follow-up, "
@@ -122,6 +139,13 @@ async def approve_follow_up(
         new_follow_up=payload.next_follow_up,
         database_url=db_url,
     )
+    checked_map = await database.get_checked_results(database_url=db_url)
+    if lead_id in checked_map and updated_lead is not None:
+        refreshed_check = refresh_saved_check_after_followup(
+            updated_lead=updated_lead,
+            existing_check=checked_map[lead_id],
+        )
+        await database.save_checked_results([refreshed_check], database_url=db_url)
     await database.add_activity_log(
         action="Follow-up Approved",
         details=(

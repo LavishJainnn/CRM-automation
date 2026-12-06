@@ -106,6 +106,8 @@ class CRMCheckSummary(BaseModel):
     duplicate_lead_count: int = Field(..., ge=0)
     ai_available: bool
     ai_error: Optional[str] = None
+    newly_checked_count: int = Field(default=0, ge=0)
+    skipped_checked_count: int = Field(default=0, ge=0)
 
 
 class ActivityLogEntry(BaseModel):
@@ -123,6 +125,9 @@ class CRMChecksResponse(BaseModel):
 
 class LeadsListResponse(BaseModel):
     leads: List[LeadRecord]
+    pending_leads: List[LeadRecord] = Field(default_factory=list)
+    checked_results: List[LeadCheckResult] = Field(default_factory=list)
+    summary: Optional[CRMCheckSummary] = None
     activity_log: List[ActivityLogEntry]
 
 

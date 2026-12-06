@@ -185,29 +185,114 @@ def evaluate_follow_up(
     }
 
 
+def build_summary(
+    results: List[LeadCheckResult],
+    today: Optional[date] = None,
+    newly_checked_count: int = 0,
+    skipped_checked_count: int = 0,
+) -> CRMCheckSummary:
+    effective_today = today or get_today_date()
+    first_ai_error = next(
+        (r.ai_analysis.error_message for r in results if r.ai_analysis.status == "error" and r.ai_analysis.error_message),
+        None,
+    )
+    return CRMCheckSummary(
+        today_date=effective_today,
+        total_leads=len(results),
+        high_priority_count=sum(1 for r in results if r.priority == "High"),
+        overdue_count=sum(1 for r in results if r.follow_up_status == "overdue"),
+        missing_follow_up_count=sum(1 for r in results if r.follow_up_status == "missing"),
+        duplicate_lead_count=sum(1 for r in results if r.is_duplicate),
+        ai_available=all(r.ai_analysis.status == "ok" for r in results) if results else True,
+        ai_error=first_ai_error,
+        newly_checked_count=newly_checked_count,
+        skipped_checked_count=skipped_checked_count,
+    )
+
+
+def refresh_saved_check_after_followup(
+    updated_lead: LeadRecord,
+    existing_check: LeadCheckResult,
+    today: Optional[date] = None,
+) -> LeadCheckResult:
+    effective_today = today or get_today_date()
+    ai_action = (
+        existing_check.ai_analysis.suggested_next_action
+        if existing_check.ai_analysis.status == "ok"
+        else None
+    )
+    follow_up_info = evaluate_follow_up(
+        lead=updated_lead,
+        priority=existing_check.priority,
+        today=effective_today,
+        ai_suggested_action=ai_action,
+    )
+    return existing_check.model_copy(
+        update={
+            "lead": updated_lead,
+            "follow_up_status": str(follow_up_info["follow_up_status"]),
+            "overdue_days": int(follow_up_info["overdue_days"]),
+            "suggested_next_step": follow_up_info["suggested_next_step"],
+            "suggested_follow_up_date": follow_up_info["suggested_follow_up_date"],
+            "requires_overwrite_approval": bool(follow_up_info["requires_overwrite_approval"]),
+        }
+    )
+
+
 def run_all_checks(
     leads: List[LeadRecord],
     activity_log: List[ActivityLogEntry],
     today: Optional[date] = None,
+    existing_checks: Optional[Dict[str, LeadCheckResult]] = None,
 ) -> CRMChecksResponse:
     effective_today = today or get_today_date()
     duplicates = find_duplicates(leads)
+    saved_map = existing_checks or {}
 
     results: List[LeadCheckResult] = []
-    ai_available = True
-    first_ai_error: Optional[str] = None
+    newly_checked_count = 0
+    skipped_checked_count = 0
 
     for lead in leads:
+        dup_info = duplicates[lead.id]
+
+        if lead.id in saved_map:
+            cached = saved_map[lead.id]
+            ai_action = (
+                cached.ai_analysis.suggested_next_action
+                if cached.ai_analysis.status == "ok"
+                else None
+            )
+            follow_up_info = evaluate_follow_up(
+                lead=lead,
+                priority=cached.priority,
+                today=effective_today,
+                ai_suggested_action=ai_action,
+            )
+            results.append(
+                cached.model_copy(
+                    update={
+                        "lead": lead,
+                        "is_duplicate": bool(dup_info["is_duplicate"]),
+                        "duplicate_with": list(dup_info["duplicate_with"]),
+                        "duplicate_reason": dup_info["duplicate_reason"],
+                        "follow_up_status": str(follow_up_info["follow_up_status"]),
+                        "overdue_days": int(follow_up_info["overdue_days"]),
+                        "suggested_next_step": follow_up_info["suggested_next_step"],
+                        "suggested_follow_up_date": follow_up_info["suggested_follow_up_date"],
+                        "requires_overwrite_approval": bool(follow_up_info["requires_overwrite_approval"]),
+                    }
+                )
+            )
+            skipped_checked_count += 1
+            continue
+
         initial_follow_up_state = (
             "overdue"
             if (lead.next_follow_up is not None and lead.next_follow_up < effective_today)
             else ("scheduled" if lead.next_follow_up is not None else "missing")
         )
         ai_result: AIAnalysisResult = analyze_lead_note(lead)
-        if ai_result.status == "error":
-            ai_available = False
-            if first_ai_error is None:
-                first_ai_error = ai_result.error_message
 
         priority, priority_reason = score_lead_priority(
             lead=lead,
@@ -220,7 +305,6 @@ def run_all_checks(
             today=effective_today,
             ai_suggested_action=ai_result.suggested_next_action if ai_result.status == "ok" else None,
         )
-        dup_info = duplicates[lead.id]
 
         results.append(
             LeadCheckResult(
@@ -238,16 +322,13 @@ def run_all_checks(
                 ai_analysis=ai_result,
             )
         )
+        newly_checked_count += 1
 
-    summary = CRMCheckSummary(
-        today_date=effective_today,
-        total_leads=len(results),
-        high_priority_count=sum(1 for r in results if r.priority == "High"),
-        overdue_count=sum(1 for r in results if r.follow_up_status == "overdue"),
-        missing_follow_up_count=sum(1 for r in results if r.follow_up_status == "missing"),
-        duplicate_lead_count=sum(1 for r in results if r.is_duplicate),
-        ai_available=ai_available,
-        ai_error=first_ai_error,
+    summary = build_summary(
+        results=results,
+        today=effective_today,
+        newly_checked_count=newly_checked_count,
+        skipped_checked_count=skipped_checked_count,
     )
 
     return CRMChecksResponse(
